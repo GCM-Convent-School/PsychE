@@ -43,7 +43,7 @@ jobs:
         run: |
           missing=0
           for name in SUPABASE_DB_URL BACKUP_PASSPHRASE BACKUP_UPLOAD_URL; do
-            if [ -z "${!name}" ]; then echo "::error::Secret $name is not set"; missing=1; fi
+            if [ -z "${!name}" ]; then echo "::error::Secret $name is not set. Add it in GitHub → Settings → Secrets and variables → Actions (see header of this file)."; missing=1; fi
           done
           exit $missing
 
@@ -124,9 +124,12 @@ jobs:
             '{started_at: $started, status: $status, trigger: $trigger, run_url: $run_url, detail: $detail,
               file_name: (if $status == "success" and $file != "" then $file else null end),
               size_bytes: (if $status == "success" and $size != "" then ($size | tonumber) else null end)}')
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SUPABASE_URL/rest/v1/PsychE_Backups" \
+          # Tolerate stray whitespace / trailing slash in the secret, and never
+          # let a logging problem (DNS, network) fail the job.
+          BASE=$(printf '%s' "$SUPABASE_URL" | tr -d '[:space:]"' | sed 's#/*$##')
+          code=$(curl -s --max-time 30 --retry 2 -o /dev/null -w '%{http_code}' -X POST "$BASE/rest/v1/PsychE_Backups" \
             -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
             -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
             -H "Content-Type: application/json" -H "Prefer: return=minimal" \
-            -d "$body")
+            -d "$body") || code=000
           if [ "$code" = "201" ]; then echo "Recorded: $STATUS"; else echo "::warning::Could not record run (HTTP $code). Has v17_backup_log.sql been run?"; fi

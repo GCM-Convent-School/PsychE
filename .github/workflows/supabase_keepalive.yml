@@ -1,0 +1,44 @@
+name: Supabase Keep-Alive
+
+# Supabase pauses a free-tier project after ~7 days of inactivity, and a paused
+# project makes the app unreachable (and the daily backup fail). This writes one
+# tiny row to PsychE_Audit, but only if nothing has been written in the last
+# 2 days, so a busy project is left alone.
+#
+# Uses the existing SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY secrets.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'   # 11:30 AM IST
+  workflow_dispatch:
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Write a heartbeat if the project has been quiet
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "::error::SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set"; exit 1
+          fi
+          BASE=$(printf '%s' "$SUPABASE_URL" | tr -d '[:space:]"' | sed 's#/*$##')
+          H=(-H "apikey: $SUPABASE_SERVICE_ROLE_KEY" -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY")
+          SINCE=$(date -u -d '2 days ago' +%Y-%m-%dT%H:%M:%SZ)
+
+          # Wakes a sleeping project, so allow it time and retries.
+          recent=$(curl -sS --fail --max-time 120 --retry 4 --retry-delay 15 --retry-all-errors \
+            "${H[@]}" "$BASE/rest/v1/PsychE_Audit?select=id&at=gte.$SINCE&limit=1")
+          if [ "$recent" != "[]" ]; then
+            echo "Project had activity in the last 2 days; nothing to write."; exit 0
+          fi
+
+          curl -sS --fail --max-time 120 --retry 4 --retry-delay 15 --retry-all-errors \
+            -X POST "$BASE/rest/v1/PsychE_Audit" "${H[@]}" \
+            -H "Content-Type: application/json" -H "Prefer: return=minimal" \
+            -d '{"action":"keepalive","table_name":"PsychE_Audit","detail":{"source":"github-actions"}}'
+          echo "Heartbeat written."
